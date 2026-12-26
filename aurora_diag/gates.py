@@ -556,20 +556,23 @@ def gate_video(machine, timeout=30.0, redactor=None):
                 ffmpeg, "-hide_banner", "-loglevel", "error",
                 "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=30",
                 "-frames:v", "5", "-pix_fmt", "nv12",
-                "-c:v", enc, "-f", "null", "-",
+                "-c:v", enc, "-f", "framecrc", "-",
             ]
             res, rerr = timed(_run_cmd, per_codec_timeout + 1.0, cmd, per_codec_timeout)
             if rerr:
                 details["encode"][enc] = {"status": "fail", "error": rerr}
                 checks.append(_row(ename, "fail", "%s %s" % (enc, rerr)))
                 continue
-            rc, _, err_out, cmd_err = res
+            rc, out, err_out, cmd_err = res
             if cmd_err:
                 details["encode"][enc] = {"status": "fail", "error": cmd_err}
                 checks.append(_row(ename, "fail", "%s %s" % (enc, cmd_err)))
             elif rc == 0:
-                details["encode"][enc] = {"status": "pass"}
-                checks.append(_row(ename, "pass", "%s encoded 5 frames to null" % enc))
+                # ffmpeg also exits 0 when the driver returns failed, empty frames or none at all.
+                frames = len(re.findall(r"^0,(?:[^,]*,){3}\s*[1-9]\d*,", out, re.M))
+                lvl = "pass" if frames == 5 else "fail"
+                details["encode"][enc] = {"status": lvl, "frames": frames}
+                checks.append(_row(ename, lvl, "%s encoded %d/5 frames" % (enc, frames)))
             else:
                 tail = err_out.strip().splitlines()[-1][:140] if err_out.strip() else "exit %d" % rc
                 missing_hw = (not enc_node) and bool(re.search(

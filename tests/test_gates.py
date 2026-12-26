@@ -29,6 +29,16 @@ def _w(root, path, content, mode=0o644):
     os.chmod(p, mode)
 
 
+def _framecrc(sizes):
+    """What ffmpeg's framecrc muxer prints for packets of these sizes."""
+    return "#stream#, dts, pts, duration, size, hash\n" + "".join(
+        "0, %10d, %10d, %8d, %8d, 0x%08x%s\n" % (i, i, 1, n, n, "" if n and not i else ", F=0x0" if n else ", F=0x2")
+        for i, n in enumerate(sizes))
+
+
+FIVE_FRAMES = _framecrc([900] * 5)
+
+
 def _make_edid(mfg_code=0x0610, prod=0x1234, name="Studio Display", serial_text="C02SECRET999",
                vmin=48, vmax=120, hdr=True):
     """Build a minimal valid 256-byte EDID (base block + CTA-861 HDR/VRR block)."""
@@ -322,7 +332,7 @@ class TestGateVideo(GateTestBase):
         self._add_v4l2()
 
         def fake_run(cmd, **kwargs):
-            r = mock.Mock(returncode=0, stdout="", stderr="")
+            r = mock.Mock(returncode=0, stdout=FIVE_FRAMES, stderr="")
             if os.path.basename(cmd[0]) == "vainfo":
                 r.stdout = "VAProfileH264High : VAEntrypointVLD\nVAProfileHEVCMain : VAEntrypointVLD\n"
             return r
@@ -338,6 +348,24 @@ class TestGateVideo(GateTestBase):
         self.assertEqual(doc["details"]["v4l2"]["encoder"]["node"], "/dev/video1")
         self.assertEqual(len(doc["details"]["decode"]), 4)
         self.assertEqual(len(doc["details"]["encode"]), 2)
+
+    def test_video_encode_counts_frames(self):
+        # ffmpeg exits 0 in all of these cases.
+        self._add_v4l2()
+        for sizes, frames, level in (([900] * 5, 5, "pass"), ([900, 0, 900, 900, 900], 4, "fail"),
+                                     ([0] * 5, 0, "fail"), ([], 0, "fail")):
+            def fake_run(cmd, **kwargs):
+                out = _framecrc(sizes) if os.path.basename(cmd[0]) == "ffmpeg" else ""
+                return mock.Mock(returncode=0, stdout=out, stderr="")
+
+            with self.subTest(sizes=sizes), \
+                 mock.patch("shutil.which", side_effect=lambda n: "/usr/bin/" + n), \
+                 mock.patch("subprocess.run", side_effect=fake_run), \
+                 mock.patch.object(subsystems, "dmesg", return_value=[]):
+                doc = gates.gate_video(Machine(), timeout=5.0, redactor=self._redactor())
+                for enc in gates.V4L2_ENCODERS:
+                    row = next(c for c in doc["checks"] if c["name"] == "video.encode." + enc)
+                    self.assertEqual((row["level"], row["reason"]), (level, "%s encoded %d/5 frames" % (enc, frames)))
 
     def test_video_skip_when_tools_missing(self):
         self._add_v4l2()
@@ -387,7 +415,7 @@ class TestGateVideo(GateTestBase):
                     "ERROR: pipeline doesn't want to preroll.\n"
                 )
                 return mock.Mock(returncode=1, stdout="", stderr=err)
-            return mock.Mock(returncode=0, stdout="", stderr="")
+            return mock.Mock(returncode=0, stdout=FIVE_FRAMES, stderr="")
 
         with mock.patch("shutil.which", side_effect=lambda n: "/usr/bin/" + n), \
              mock.patch("subprocess.run", side_effect=fake_run), \
@@ -421,7 +449,7 @@ class TestGateVideo(GateTestBase):
                     "ERROR: pipeline doesn't want to preroll.\n"
                 )
                 return mock.Mock(returncode=1, stdout="", stderr=err)
-            return mock.Mock(returncode=0, stdout="", stderr="")
+            return mock.Mock(returncode=0, stdout=FIVE_FRAMES, stderr="")
 
         with mock.patch("shutil.which", side_effect=lambda n: "/usr/bin/" + n), \
              mock.patch("subprocess.run", side_effect=fake_run), \
@@ -450,7 +478,7 @@ class TestGateVideo(GateTestBase):
                     "ERROR: pipeline doesn't want to preroll.\n"
                 )
                 return mock.Mock(returncode=1, stdout="", stderr=err)
-            return mock.Mock(returncode=0, stdout="", stderr="")
+            return mock.Mock(returncode=0, stdout=FIVE_FRAMES, stderr="")
 
         with mock.patch("shutil.which", side_effect=lambda n: "/usr/bin/" + n), \
              mock.patch("subprocess.run", side_effect=fake_run), \
